@@ -33,166 +33,238 @@ const mailTransporter = nodemailer.createTransport({
   },
 })
 
-async function run() {
+// async function run() {
+//   try {
+//     await client.connect()
+
+client
+  .connect(() => {
+    console.log('Connected to MongoDB')
+  })
+  .catch(console.dir)
+
+const database = client.db('abdus-impex-client_db')
+const productCollection = database.collection('products')
+const quotesCollection = database.collection('quotes')
+const galleryCollection = database.collection('gallery')
+
+// new api for admin dashboard
+// ==================== DASHBOARD STATS API ====================
+app.get('/api/dashboard/stats', async (req, res) => {
   try {
-    await client.connect()
+    const [
+      totalProducts,
+      totalQuotes,
+      pendingQuotes,
+      completedQuotes,
+      totalGalleryItems,
+    ] = await Promise.all([
+      productCollection.countDocuments({}),
+      quotesCollection.countDocuments({}),
+      quotesCollection.countDocuments({ status: 'pending' }),
+      quotesCollection.countDocuments({ status: 'completed' }),
+      galleryCollection.countDocuments({}),
+    ])
 
-    const database = client.db('abdus-impex-client_db')
-    const productCollection = database.collection('products')
-    const quotesCollection = database.collection('quotes')
-    const galleryCollection = database.collection('gallery')
+    const stats = [
+      {
+        id: 'products',
+        title: 'Total Products',
+        value: totalProducts,
+        description: 'Products listed in your database',
+        color: 'blue',
+      },
+      {
+        id: 'quotes',
+        title: 'Total Quote Requests',
+        value: totalQuotes,
+        description: 'All buyer quotation requests',
+        color: 'purple',
+      },
+      {
+        id: 'pending',
+        title: 'Pending Requests',
+        value: pendingQuotes,
+        description: 'Requests awaiting action',
+        color: 'orange',
+      },
+      {
+        id: 'completed',
+        title: 'Completed Requests',
+        value: completedQuotes,
+        description: 'Successfully completed requests',
+        color: 'green',
+      },
+      {
+        id: 'gallery',
+        title: 'Gallery Items',
+        value: totalGalleryItems,
+        description: 'Published photos and videos',
+        color: 'red',
+      },
+    ]
 
-    const CATEGORY_ALIASES = {
-      garments: ['garments', 'garments item', 'textile', 'apparel'],
-      jute: ['jute', 'jute item'],
-      agriculture: ['agriculture', 'agriculture item', 'grains & pulses'],
-      dryfruit: [
-        'dryfruit',
-        'dry fruits',
-        'dry fruits item',
-        'spices',
-        'spices & foodstuffs',
-      ],
+    res.status(200).json(stats)
+  } catch (error) {
+    console.error('Dashboard stats error:', error)
+
+    res.status(500).json({
+      error: 'Failed to load dashboard statistics',
+    })
+  }
+})
+
+const CATEGORY_ALIASES = {
+  garments: ['garments', 'garments item', 'textile', 'apparel'],
+  jute: ['jute', 'jute item'],
+  agriculture: ['agriculture', 'agriculture item', 'grains & pulses'],
+  dryfruit: [
+    'dryfruit',
+    'dry fruits',
+    'dry fruits item',
+    'spices',
+    'spices & foodstuffs',
+  ],
+}
+
+// ==================== PRODUCTS API ====================
+app.get('/api/products', async (req, res) => {
+  try {
+    const query = {}
+    const companyFilter = req.query.company || req.query.companyId
+
+    if (companyFilter) query.companyId = companyFilter
+    if (req.query.status) query.status = req.query.status
+
+    if (req.query.category && req.query.category !== 'all') {
+      const normalized = String(req.query.category)
+        .toLowerCase()
+        .replace(/\s*items?$/i, '')
+        .trim()
+
+      const candidates = CATEGORY_ALIASES[normalized] || [normalized]
+      query.category = {
+        $in: candidates.map((item) => new RegExp(`^${item}$`, 'i')),
+      }
     }
 
-    // ==================== PRODUCTS API ====================
-    app.get('/api/products', async (req, res) => {
-      try {
-        const query = {}
-        const companyFilter = req.query.company || req.query.companyId
+    const products = await productCollection.find(query).toArray()
+    res.status(200).json(products)
+  } catch (error) {
+    console.error('Error fetching products from MongoDB:', error)
+    res.status(500).json({ error: 'Failed to fetch products' })
+  }
+})
 
-        if (companyFilter) query.companyId = companyFilter
-        if (req.query.status) query.status = req.query.status
+app.get('/api/products/:id', async (req, res) => {
+  try {
+    const { id } = req.params
+    if (!ObjectId.isValid(id)) {
+      return res.status(400).json({ message: 'Invalid product ID' })
+    }
 
-        if (req.query.category && req.query.category !== 'all') {
-          const normalized = String(req.query.category)
-            .toLowerCase()
-            .replace(/\s*items?$/i, '')
-            .trim()
+    const product = await productCollection.findOne({
+      _id: new ObjectId(id),
+    })
+    if (!product) {
+      return res.status(404).json({ message: 'Product not found' })
+    }
 
-          const candidates = CATEGORY_ALIASES[normalized] || [normalized]
-          query.category = {
-            $in: candidates.map((item) => new RegExp(`^${item}$`, 'i')),
-          }
-        }
+    res.json(product)
+  } catch (error) {
+    console.error('Error fetching product:', error)
+    res.status(500).json({ message: 'Server error' })
+  }
+})
 
-        const products = await productCollection.find(query).toArray()
-        res.status(200).json(products)
-      } catch (error) {
-        console.error('Error fetching products from MongoDB:', error)
-        res.status(500).json({ error: 'Failed to fetch products' })
-      }
+app.post('/api/products', async (req, res) => {
+  try {
+    const product = {
+      ...req.body,
+      companyId: req.body.companyId || '64a7e3f8c1b0d9e5f8a1b2c3',
+      status: req.body.status || 'available',
+      pricePerUnit: Number(req.body.pricePerUnit),
+      minOrderQuantity: Number(req.body.minOrderQuantity),
+      createdAt: new Date(),
+    }
+
+    const result = await productCollection.insertOne(product)
+    res.status(201).json(result)
+  } catch (error) {
+    console.error('Error inserting product into MongoDB:', error)
+    res.status(500).json({ error: 'Failed to add product' })
+  }
+})
+
+app.put('/api/products/:id', async (req, res) => {
+  try {
+    const { id } = req.params
+    if (!ObjectId.isValid(id)) {
+      return res.status(400).json({ error: 'Invalid product ID' })
+    }
+
+    const { _id, ...updateFields } = req.body
+    updateFields.updatedAt = new Date()
+
+    const result = await productCollection.findOneAndUpdate(
+      { _id: new ObjectId(id) },
+      { $set: updateFields },
+      { returnDocument: 'after' },
+    )
+
+    if (!result) {
+      return res.status(404).json({ error: 'Product not found' })
+    }
+
+    res.status(200).json(result)
+  } catch (error) {
+    console.error('Error updating product:', error)
+    res.status(500).json({ error: 'Failed to update product' })
+  }
+})
+
+app.delete('/api/products/:id', async (req, res) => {
+  try {
+    const { id } = req.params
+    if (!ObjectId.isValid(id)) {
+      return res.status(400).json({ error: 'Invalid product ID' })
+    }
+
+    const result = await productCollection.deleteOne({
+      _id: new ObjectId(id),
     })
 
-    app.get('/api/products/:id', async (req, res) => {
-      try {
-        const { id } = req.params
-        if (!ObjectId.isValid(id)) {
-          return res.status(400).json({ message: 'Invalid product ID' })
-        }
+    if (result.deletedCount === 0) {
+      return res.status(404).json({ error: 'Product not found' })
+    }
 
-        const product = await productCollection.findOne({
-          _id: new ObjectId(id),
-        })
-        if (!product) {
-          return res.status(404).json({ message: 'Product not found' })
-        }
+    res.status(200).json({ message: 'Product deleted successfully' })
+  } catch (error) {
+    console.error('Error deleting product:', error)
+    res.status(500).json({ error: 'Failed to delete product' })
+  }
+})
 
-        res.json(product)
-      } catch (error) {
-        console.error('Error fetching product:', error)
-        res.status(500).json({ message: 'Server error' })
-      }
-    })
+// ==================== QUOTES (RFQ) API ====================
+app.post('/api/quotes', async (req, res) => {
+  try {
+    const quoteDoc = {
+      ...req.body,
+      status: 'pending',
+      isRead: false,
+      createdAt: new Date(),
+    }
 
-    app.post('/api/products', async (req, res) => {
-      try {
-        const product = {
-          ...req.body,
-          companyId: req.body.companyId || '64a7e3f8c1b0d9e5f8a1b2c3',
-          status: req.body.status || 'available',
-          pricePerUnit: Number(req.body.pricePerUnit),
-          minOrderQuantity: Number(req.body.minOrderQuantity),
-          createdAt: new Date(),
-        }
+    const result = await quotesCollection.insertOne(quoteDoc)
 
-        const result = await productCollection.insertOne(product)
-        res.status(201).json(result)
-      } catch (error) {
-        console.error('Error inserting product into MongoDB:', error)
-        res.status(500).json({ error: 'Failed to add product' })
-      }
-    })
-
-    app.put('/api/products/:id', async (req, res) => {
-      try {
-        const { id } = req.params
-        if (!ObjectId.isValid(id)) {
-          return res.status(400).json({ error: 'Invalid product ID' })
-        }
-
-        const { _id, ...updateFields } = req.body
-        updateFields.updatedAt = new Date()
-
-        const result = await productCollection.findOneAndUpdate(
-          { _id: new ObjectId(id) },
-          { $set: updateFields },
-          { returnDocument: 'after' },
-        )
-
-        if (!result) {
-          return res.status(404).json({ error: 'Product not found' })
-        }
-
-        res.status(200).json(result)
-      } catch (error) {
-        console.error('Error updating product:', error)
-        res.status(500).json({ error: 'Failed to update product' })
-      }
-    })
-
-    app.delete('/api/products/:id', async (req, res) => {
-      try {
-        const { id } = req.params
-        if (!ObjectId.isValid(id)) {
-          return res.status(400).json({ error: 'Invalid product ID' })
-        }
-
-        const result = await productCollection.deleteOne({
-          _id: new ObjectId(id),
-        })
-
-        if (result.deletedCount === 0) {
-          return res.status(404).json({ error: 'Product not found' })
-        }
-
-        res.status(200).json({ message: 'Product deleted successfully' })
-      } catch (error) {
-        console.error('Error deleting product:', error)
-        res.status(500).json({ error: 'Failed to delete product' })
-      }
-    })
-
-    // ==================== QUOTES (RFQ) API ====================
-    app.post('/api/quotes', async (req, res) => {
-      try {
-        const quoteDoc = {
-          ...req.body,
-          status: 'pending',
-          isRead: false,
-          createdAt: new Date(),
-        }
-
-        const result = await quotesCollection.insertOne(quoteDoc)
-
-        if (process.env.ALERT_EMAIL && process.env.EMAIL_APP_PASSWORD) {
-          mailTransporter
-            .sendMail({
-              from: `"Abdus ImpeX RFQ Desk" <${process.env.ALERT_EMAIL}>`,
-              to: process.env.ALERT_EMAIL,
-              replyTo: quoteDoc.email,
-              subject: `New RFQ: ${quoteDoc.productName || quoteDoc.category} (${quoteDoc.quantity} ${quoteDoc.unit})`,
-              html: `
+    if (process.env.ALERT_EMAIL && process.env.EMAIL_APP_PASSWORD) {
+      mailTransporter
+        .sendMail({
+          from: `"Abdus ImpeX RFQ Desk" <${process.env.ALERT_EMAIL}>`,
+          to: process.env.ALERT_EMAIL,
+          replyTo: quoteDoc.email,
+          subject: `New RFQ: ${quoteDoc.productName || quoteDoc.category} (${quoteDoc.quantity} ${quoteDoc.unit})`,
+          html: `
                 <h2>New Buyer Quotation Request</h2>
                 <p><strong>Buyer:</strong> ${quoteDoc.fullName} (${quoteDoc.companyName})</p>
                 <p><strong>Email:</strong> ${quoteDoc.email} | <strong>Phone/WhatsApp:</strong> ${quoteDoc.phone}</p>
@@ -206,137 +278,128 @@ async function run() {
                 <p><strong>Packaging:</strong> ${quoteDoc.packagingSpecs || 'Standard'}</p>
                 <p><strong>Notes:</strong> ${quoteDoc.notes || 'None'}</p>
               `,
-            })
-            .catch((err) => console.error('Email alert failed:', err))
-        }
+        })
+        .catch((err) => console.error('Email alert failed:', err))
+    }
 
-        res.status(201).json({ _id: result.insertedId, ...quoteDoc })
-      } catch (error) {
-        console.error('Error creating quote request:', error)
-        res.status(500).json({ error: 'Failed to submit quote request' })
-      }
-    })
-
-    app.get('/api/quotes', async (req, res) => {
-      try {
-        const quotes = await quotesCollection
-          .find({})
-          .sort({ createdAt: -1 })
-          .toArray()
-
-        res.status(200).json(quotes)
-      } catch (error) {
-        console.error('Error fetching quotes:', error)
-        res.status(500).json({ error: 'Failed to fetch quotes' })
-      }
-    })
-
-    app.patch('/api/quotes/:id', async (req, res) => {
-      try {
-        const { id } = req.params
-        if (!ObjectId.isValid(id)) {
-          return res.status(400).json({ error: 'Invalid quote ID' })
-        }
-
-        const { status, isRead } = req.body
-        const updates = { updatedAt: new Date() }
-        if (status) updates.status = status
-        if (typeof isRead === 'boolean') updates.isRead = isRead
-
-        const updated = await quotesCollection.findOneAndUpdate(
-          { _id: new ObjectId(id) },
-          { $set: updates },
-          { returnDocument: 'after' },
-        )
-
-        res.status(200).json(updated)
-      } catch (error) {
-        console.error('Error updating quote:', error)
-        res.status(500).json({ error: 'Failed to update quote' })
-      }
-    })
-
-    // ==================== GALLERY API ====================
-    app.get('/api/gallery', async (req, res) => {
-      try {
-        const items = await galleryCollection
-          .find({})
-          .sort({ createdAt: -1 })
-          .toArray()
-        res.json(items)
-      } catch (err) {
-        console.error('Error fetching gallery:', err)
-        res.status(500).json({ error: 'Failed to load gallery' })
-      }
-    })
-
-    app.post('/api/gallery', async (req, res) => {
-      try {
-        const newItem = {
-          ...req.body,
-          createdAt: new Date(),
-        }
-        const result = await galleryCollection.insertOne(newItem)
-        res.status(201).json({ _id: result.insertedId, ...newItem })
-      } catch (err) {
-        console.error('Error adding gallery item:', err)
-        res.status(500).json({ error: 'Failed to add gallery item' })
-      }
-    })
-
-    // 4. Edit / Update a photo or video
-    app.put('/api/gallery/:id', async (req, res) => {
-      try {
-        const { id } = req.params
-        if (!ObjectId.isValid(id)) {
-          return res.status(400).json({ error: 'Invalid ID' })
-        }
-
-        const { _id, ...updateFields } = req.body
-        updateFields.updatedAt = new Date()
-
-        const updated = await galleryCollection.findOneAndUpdate(
-          { _id: new ObjectId(id) },
-          { $set: updateFields },
-          { returnDocument: 'after' },
-        )
-
-        if (!updated) {
-          return res.status(404).json({ error: 'Gallery item not found' })
-        }
-
-        res.status(200).json(updated)
-      } catch (err) {
-        console.error('Error updating gallery item:', err)
-        res.status(500).json({ error: 'Failed to update item' })
-      }
-    })
-
-    app.delete('/api/gallery/:id', async (req, res) => {
-      try {
-        const { id } = req.params
-        if (!ObjectId.isValid(id)) {
-          return res.status(400).json({ error: 'Invalid ID' })
-        }
-        await galleryCollection.deleteOne({ _id: new ObjectId(id) })
-        res.json({ message: 'Deleted' })
-      } catch (err) {
-        console.error('Error deleting gallery item:', err)
-        res.status(500).json({ error: 'Failed to delete item' })
-      }
-    })
-
-    // await client.db('admin').command({ ping: 1 })
-    console.log(
-      'Pinged your deployment. You successfully connected to MongoDB!',
-    )
-  } finally {
-    // Keep connection open for Express routes
+    res.status(201).json({ _id: result.insertedId, ...quoteDoc })
+  } catch (error) {
+    console.error('Error creating quote request:', error)
+    res.status(500).json({ error: 'Failed to submit quote request' })
   }
-}
+})
 
-run().catch(console.dir)
+app.get('/api/quotes', async (req, res) => {
+  try {
+    const quotes = await quotesCollection
+      .find({})
+      .sort({ createdAt: -1 })
+      .toArray()
+
+    res.status(200).json(quotes)
+  } catch (error) {
+    console.error('Error fetching quotes:', error)
+    res.status(500).json({ error: 'Failed to fetch quotes' })
+  }
+})
+
+app.patch('/api/quotes/:id', async (req, res) => {
+  try {
+    const { id } = req.params
+    if (!ObjectId.isValid(id)) {
+      return res.status(400).json({ error: 'Invalid quote ID' })
+    }
+
+    const { status, isRead } = req.body
+    const updates = { updatedAt: new Date() }
+    if (status) updates.status = status
+    if (typeof isRead === 'boolean') updates.isRead = isRead
+
+    const updated = await quotesCollection.findOneAndUpdate(
+      { _id: new ObjectId(id) },
+      { $set: updates },
+      { returnDocument: 'after' },
+    )
+
+    res.status(200).json(updated)
+  } catch (error) {
+    console.error('Error updating quote:', error)
+    res.status(500).json({ error: 'Failed to update quote' })
+  }
+})
+
+// ==================== GALLERY API ====================
+app.get('/api/gallery', async (req, res) => {
+  try {
+    const items = await galleryCollection
+      .find({})
+      .sort({ createdAt: -1 })
+      .toArray()
+    res.json(items)
+  } catch (err) {
+    console.error('Error fetching gallery:', err)
+    res.status(500).json({ error: 'Failed to load gallery' })
+  }
+})
+
+app.post('/api/gallery', async (req, res) => {
+  try {
+    const newItem = {
+      ...req.body,
+      createdAt: new Date(),
+    }
+    const result = await galleryCollection.insertOne(newItem)
+    res.status(201).json({ _id: result.insertedId, ...newItem })
+  } catch (err) {
+    console.error('Error adding gallery item:', err)
+    res.status(500).json({ error: 'Failed to add gallery item' })
+  }
+})
+
+// 4. Edit / Update a photo or video
+app.put('/api/gallery/:id', async (req, res) => {
+  try {
+    const { id } = req.params
+    if (!ObjectId.isValid(id)) {
+      return res.status(400).json({ error: 'Invalid ID' })
+    }
+
+    const { _id, ...updateFields } = req.body
+    updateFields.updatedAt = new Date()
+
+    const updated = await galleryCollection.findOneAndUpdate(
+      { _id: new ObjectId(id) },
+      { $set: updateFields },
+      { returnDocument: 'after' },
+    )
+
+    if (!updated) {
+      return res.status(404).json({ error: 'Gallery item not found' })
+    }
+
+    res.status(200).json(updated)
+  } catch (err) {
+    console.error('Error updating gallery item:', err)
+    res.status(500).json({ error: 'Failed to update item' })
+  }
+})
+
+app.delete('/api/gallery/:id', async (req, res) => {
+  try {
+    const { id } = req.params
+    if (!ObjectId.isValid(id)) {
+      return res.status(400).json({ error: 'Invalid ID' })
+    }
+    await galleryCollection.deleteOne({ _id: new ObjectId(id) })
+    res.json({ message: 'Deleted' })
+  } catch (err) {
+    console.error('Error deleting gallery item:', err)
+    res.status(500).json({ error: 'Failed to delete item' })
+  }
+})
 
 app.listen(port, () => {
   console.log(`Example app listening on port ${port}`)
 })
+
+module.exports = app
