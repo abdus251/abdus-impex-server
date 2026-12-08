@@ -50,8 +50,12 @@ const galleryCollection = database.collection('gallery')
 
 // new api for admin dashboard
 // ==================== DASHBOARD STATS API ====================
+// ==================== DASHBOARD STATS API ====================
 app.get('/api/dashboard/stats', async (req, res) => {
   try {
+    // Ensure MongoDB connection before querying
+    await client.connect()
+
     const [
       totalProducts,
       totalQuotes,
@@ -113,6 +117,69 @@ app.get('/api/dashboard/stats', async (req, res) => {
     })
   }
 })
+// app.get('/api/dashboard/stats', async (req, res) => {
+//   try {
+//     const [
+//       totalProducts,
+//       totalQuotes,
+//       pendingQuotes,
+//       completedQuotes,
+//       totalGalleryItems,
+//     ] = await Promise.all([
+//       productCollection.countDocuments({}),
+//       quotesCollection.countDocuments({}),
+//       quotesCollection.countDocuments({ status: 'pending' }),
+//       quotesCollection.countDocuments({ status: 'completed' }),
+//       galleryCollection.countDocuments({}),
+//     ])
+
+//     const stats = [
+//       {
+//         id: 'products',
+//         title: 'Total Products',
+//         value: totalProducts,
+//         description: 'Products listed in your database',
+//         color: 'blue',
+//       },
+//       {
+//         id: 'quotes',
+//         title: 'Total Quote Requests',
+//         value: totalQuotes,
+//         description: 'All buyer quotation requests',
+//         color: 'purple',
+//       },
+//       {
+//         id: 'pending',
+//         title: 'Pending Requests',
+//         value: pendingQuotes,
+//         description: 'Requests awaiting action',
+//         color: 'orange',
+//       },
+//       {
+//         id: 'completed',
+//         title: 'Completed Requests',
+//         value: completedQuotes,
+//         description: 'Successfully completed requests',
+//         color: 'green',
+//       },
+//       {
+//         id: 'gallery',
+//         title: 'Gallery Items',
+//         value: totalGalleryItems,
+//         description: 'Published photos and videos',
+//         color: 'red',
+//       },
+//     ]
+
+//     res.status(200).json(stats)
+//   } catch (error) {
+//     console.error('Dashboard stats error:', error)
+
+//     res.status(500).json({
+//       error: 'Failed to load dashboard statistics',
+//     })
+//   }
+// })
 
 const CATEGORY_ALIASES = {
   garments: ['garments', 'garments item', 'textile', 'apparel'],
