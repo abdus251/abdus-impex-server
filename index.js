@@ -48,8 +48,6 @@ const productCollection = database.collection('products')
 const quotesCollection = database.collection('quotes')
 const galleryCollection = database.collection('gallery')
 
-// new api for admin dashboard
-// ==================== DASHBOARD STATS API ====================
 // ==================== DASHBOARD STATS API ====================
 app.get('/api/dashboard/stats', async (req, res) => {
   try {
@@ -117,69 +115,6 @@ app.get('/api/dashboard/stats', async (req, res) => {
     })
   }
 })
-// app.get('/api/dashboard/stats', async (req, res) => {
-//   try {
-//     const [
-//       totalProducts,
-//       totalQuotes,
-//       pendingQuotes,
-//       completedQuotes,
-//       totalGalleryItems,
-//     ] = await Promise.all([
-//       productCollection.countDocuments({}),
-//       quotesCollection.countDocuments({}),
-//       quotesCollection.countDocuments({ status: 'pending' }),
-//       quotesCollection.countDocuments({ status: 'completed' }),
-//       galleryCollection.countDocuments({}),
-//     ])
-
-//     const stats = [
-//       {
-//         id: 'products',
-//         title: 'Total Products',
-//         value: totalProducts,
-//         description: 'Products listed in your database',
-//         color: 'blue',
-//       },
-//       {
-//         id: 'quotes',
-//         title: 'Total Quote Requests',
-//         value: totalQuotes,
-//         description: 'All buyer quotation requests',
-//         color: 'purple',
-//       },
-//       {
-//         id: 'pending',
-//         title: 'Pending Requests',
-//         value: pendingQuotes,
-//         description: 'Requests awaiting action',
-//         color: 'orange',
-//       },
-//       {
-//         id: 'completed',
-//         title: 'Completed Requests',
-//         value: completedQuotes,
-//         description: 'Successfully completed requests',
-//         color: 'green',
-//       },
-//       {
-//         id: 'gallery',
-//         title: 'Gallery Items',
-//         value: totalGalleryItems,
-//         description: 'Published photos and videos',
-//         color: 'red',
-//       },
-//     ]
-
-//     res.status(200).json(stats)
-//   } catch (error) {
-//     console.error('Dashboard stats error:', error)
-
-//     res.status(500).json({
-//       error: 'Failed to load dashboard statistics',
-//     })
-//   }
-// })
 
 const CATEGORY_ALIASES = {
   garments: ['garments', 'garments item', 'textile', 'apparel'],
@@ -313,10 +248,12 @@ app.delete('/api/products/:id', async (req, res) => {
 })
 
 // ==================== QUOTES (RFQ) API ====================
+
 app.post('/api/quotes', async (req, res) => {
   try {
     const quoteDoc = {
       ...req.body,
+      productId: req.body.productId || null,
       status: 'pending',
       isRead: false,
       createdAt: new Date(),
@@ -332,27 +269,34 @@ app.post('/api/quotes', async (req, res) => {
           replyTo: quoteDoc.email,
           subject: `New RFQ: ${quoteDoc.productName || quoteDoc.category} (${quoteDoc.quantity} ${quoteDoc.unit})`,
           html: `
-                <h2>New Buyer Quotation Request</h2>
-                <p><strong>Buyer:</strong> ${quoteDoc.fullName} (${quoteDoc.companyName})</p>
-                <p><strong>Email:</strong> ${quoteDoc.email} | <strong>Phone/WhatsApp:</strong> ${quoteDoc.phone}</p>
-                <p><strong>Country / Port:</strong> ${quoteDoc.country} ${quoteDoc.destinationPort ? `(${quoteDoc.destinationPort})` : ''}</p>
-                <hr />
-                <p><strong>Category:</strong> ${quoteDoc.category}</p>
-                <p><strong>Product:</strong> ${quoteDoc.productName}</p>
-                <p><strong>Quantity:</strong> ${quoteDoc.quantity} ${quoteDoc.unit}</p>
-                <p><strong>Incoterms:</strong> ${quoteDoc.incoterms}</p>
-                <p><strong>Target Price:</strong> ${quoteDoc.targetPricePerUnit ? `$${quoteDoc.targetPricePerUnit}` : 'Not specified'}</p>
-                <p><strong>Packaging:</strong> ${quoteDoc.packagingSpecs || 'Standard'}</p>
-                <p><strong>Notes:</strong> ${quoteDoc.notes || 'None'}</p>
-              `,
+            <h2>New Buyer Quotation Request</h2>
+            <p><strong>Buyer:</strong> ${quoteDoc.fullName} (${quoteDoc.companyName})</p>
+            <p><strong>Email:</strong> ${quoteDoc.email}</p>
+            <p><strong>Phone:</strong> ${quoteDoc.phone}</p>
+            <p><strong>Country / Port:</strong> ${quoteDoc.country} ${quoteDoc.destinationPort || ''}</p>
+            <hr />
+            <p><strong>Product ID:</strong> ${quoteDoc.productId || 'Not specified'}</p>
+            <p><strong>Category:</strong> ${quoteDoc.category}</p>
+            <p><strong>Product:</strong> ${quoteDoc.productName}</p>
+            <p><strong>Quantity:</strong> ${quoteDoc.quantity} ${quoteDoc.unit}</p>
+            <p><strong>Incoterms:</strong> ${quoteDoc.incoterms}</p>
+            <p><strong>Target Price:</strong> ${quoteDoc.targetPricePerUnit ? `$${quoteDoc.targetPricePerUnit}` : 'Not specified'}</p>
+            <p><strong>Packaging:</strong> ${quoteDoc.packagingSpecs || 'Standard'}</p>
+            <p><strong>Notes:</strong> ${quoteDoc.notes || 'None'}</p>
+          `,
         })
         .catch((err) => console.error('Email alert failed:', err))
     }
 
-    res.status(201).json({ _id: result.insertedId, ...quoteDoc })
+    res.status(201).json({
+      _id: result.insertedId,
+      ...quoteDoc,
+    })
   } catch (error) {
     console.error('Error creating quote request:', error)
-    res.status(500).json({ error: 'Failed to submit quote request' })
+    res.status(500).json({
+      error: 'Failed to submit quote request',
+    })
   }
 })
 
