@@ -6,7 +6,7 @@ const { MongoClient, ServerApiVersion, ObjectId } = require('mongodb')
 require('dotenv').config()
 
 const app = express()
-const port = 5000
+const port = process.env.PORT || 5000
 
 app.use(cors())
 app.use(express.json())
@@ -33,89 +33,6 @@ const mailTransporter = nodemailer.createTransport({
   },
 })
 
-// async function run() {
-//   try {
-//     await client.connect()
-
-client
-  .connect(() => {
-    console.log('Connected to MongoDB')
-  })
-  .catch(console.dir)
-
-const database = client.db('abdus-impex-client_db')
-const productCollection = database.collection('products')
-const quotesCollection = database.collection('quotes')
-const galleryCollection = database.collection('gallery')
-
-// ==================== DASHBOARD STATS API ====================
-app.get('/api/dashboard/stats', async (req, res) => {
-  try {
-    // Ensure MongoDB connection before querying
-    await client.connect()
-
-    const [
-      totalProducts,
-      totalQuotes,
-      pendingQuotes,
-      completedQuotes,
-      totalGalleryItems,
-    ] = await Promise.all([
-      productCollection.countDocuments({}),
-      quotesCollection.countDocuments({}),
-      quotesCollection.countDocuments({ status: 'pending' }),
-      quotesCollection.countDocuments({ status: 'completed' }),
-      galleryCollection.countDocuments({}),
-    ])
-
-    const stats = [
-      {
-        id: 'products',
-        title: 'Total Products',
-        value: totalProducts,
-        description: 'Products listed in your database',
-        color: 'blue',
-      },
-      {
-        id: 'quotes',
-        title: 'Total Quote Requests',
-        value: totalQuotes,
-        description: 'All buyer quotation requests',
-        color: 'purple',
-      },
-      {
-        id: 'pending',
-        title: 'Pending Requests',
-        value: pendingQuotes,
-        description: 'Requests awaiting action',
-        color: 'orange',
-      },
-      {
-        id: 'completed',
-        title: 'Completed Requests',
-        value: completedQuotes,
-        description: 'Successfully completed requests',
-        color: 'green',
-      },
-      {
-        id: 'gallery',
-        title: 'Gallery Items',
-        value: totalGalleryItems,
-        description: 'Published photos and videos',
-        color: 'red',
-      },
-    ]
-
-    res.status(200).json(stats)
-  } catch (error) {
-    console.error('Dashboard stats error:', error)
-
-    res.status(500).json({
-      error: 'Failed to load dashboard statistics',
-    })
-  }
-})
-
 const CATEGORY_ALIASES = {
   garments: ['garments', 'garments item', 'textile', 'apparel'],
   jute: ['jute', 'jute item'],
@@ -129,6 +46,33 @@ const CATEGORY_ALIASES = {
   ],
 }
 
+const normalizeFilterValue = (val) =>
+  String(val || '')
+    .toLowerCase()
+    .replace(/[-_]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+
+const buildSlugRegex = (val) => {
+  const clean = normalizeFilterValue(val)
+  if (!clean) return null
+  const escaped = clean
+    .replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    .replace(/\s+/g, '[-\\s]+')
+  return new RegExp(`^${escaped}$`, 'i')
+}
+
+// Single safe connection (no top-level await!)
+client
+  .connect()
+  .then(() => console.log('Connected to MongoDB'))
+  .catch((err) => console.error('MongoDB connection error:', err))
+
+const database = client.db('abdus-impex-client_db')
+const productCollection = database.collection('products')
+const quotesCollection = database.collection('quotes')
+const galleryCollection = database.collection('gallery')
+
 // ==================== PRODUCTS API ====================
 app.get('/api/products', async (req, res) => {
   try {
@@ -136,7 +80,10 @@ app.get('/api/products', async (req, res) => {
     const companyFilter = req.query.company || req.query.companyId
 
     if (companyFilter) query.companyId = companyFilter
-    if (req.query.status) query.status = req.query.status
+
+    if (req.query.status) {
+      query.status = new RegExp(`^${String(req.query.status).trim()}$`, 'i')
+    }
 
     if (req.query.category && req.query.category !== 'all') {
       const normalized = String(req.query.category)
@@ -150,7 +97,25 @@ app.get('/api/products', async (req, res) => {
       }
     }
 
-    const products = await productCollection.find(query).toArray()
+    const filterMap = [
+      ['audience', req.query.audience],
+      ['gender', req.query.gender],
+      ['type', req.query.type],
+      ['style', req.query.style],
+    ]
+
+    for (const [field, rawValue] of filterMap) {
+      const regex = buildSlugRegex(rawValue)
+      if (regex) {
+        query[field] = regex
+      }
+    }
+
+    const products = await productCollection
+      .find(query)
+      .sort({ createdAt: -1 })
+      .toArray()
+
     res.status(200).json(products)
   } catch (error) {
     console.error('Error fetching products from MongoDB:', error)
@@ -181,12 +146,26 @@ app.get('/api/products/:id', async (req, res) => {
 
 app.post('/api/products', async (req, res) => {
   try {
+    const pricePerUnit = Number(req.body.pricePerUnit)
+    const minOrderQuantity = Number(req.body.minOrderQuantity)
+
     const product = {
       ...req.body,
       companyId: req.body.companyId || '64a7e3f8c1b0d9e5f8a1b2c3',
-      status: req.body.status || 'available',
-      pricePerUnit: Number(req.body.pricePerUnit),
-      minOrderQuantity: Number(req.body.minOrderQuantity),
+      status: String(req.body.status || 'available').toLowerCase(),
+      category: req.body.category
+        ? String(req.body.category).toLowerCase().trim()
+        : '',
+      audience: req.body.audience
+        ? normalizeFilterValue(req.body.audience)
+        : '',
+      gender: req.body.gender ? normalizeFilterValue(req.body.gender) : '',
+      type: req.body.type ? normalizeFilterValue(req.body.type) : '',
+      style: req.body.style ? normalizeFilterValue(req.body.style) : '',
+      pricePerUnit: Number.isFinite(pricePerUnit) ? pricePerUnit : 0,
+      minOrderQuantity: Number.isFinite(minOrderQuantity)
+        ? minOrderQuantity
+        : 0,
       createdAt: new Date(),
     }
 
@@ -205,7 +184,36 @@ app.put('/api/products/:id', async (req, res) => {
       return res.status(400).json({ error: 'Invalid product ID' })
     }
 
-    const { _id, ...updateFields } = req.body
+    const { _id, ...rawFields } = req.body
+    const updateFields = { ...rawFields }
+
+    if (updateFields.status !== undefined) {
+      updateFields.status = String(updateFields.status).toLowerCase()
+    }
+    if (updateFields.category !== undefined) {
+      updateFields.category = String(updateFields.category).toLowerCase().trim()
+    }
+    if (updateFields.audience !== undefined) {
+      updateFields.audience = normalizeFilterValue(updateFields.audience)
+    }
+    if (updateFields.gender !== undefined) {
+      updateFields.gender = normalizeFilterValue(updateFields.gender)
+    }
+    if (updateFields.type !== undefined) {
+      updateFields.type = normalizeFilterValue(updateFields.type)
+    }
+    if (updateFields.style !== undefined) {
+      updateFields.style = normalizeFilterValue(updateFields.style)
+    }
+    if (updateFields.pricePerUnit !== undefined) {
+      const n = Number(updateFields.pricePerUnit)
+      if (Number.isFinite(n)) updateFields.pricePerUnit = n
+    }
+    if (updateFields.minOrderQuantity !== undefined) {
+      const n = Number(updateFields.minOrderQuantity)
+      if (Number.isFinite(n)) updateFields.minOrderQuantity = n
+    }
+
     updateFields.updatedAt = new Date()
 
     const result = await productCollection.findOneAndUpdate(
@@ -248,7 +256,6 @@ app.delete('/api/products/:id', async (req, res) => {
 })
 
 // ==================== QUOTES (RFQ) API ====================
-
 app.post('/api/quotes', async (req, res) => {
   try {
     const quoteDoc = {
@@ -367,7 +374,6 @@ app.post('/api/gallery', async (req, res) => {
   }
 })
 
-// 4. Edit / Update a photo or video
 app.put('/api/gallery/:id', async (req, res) => {
   try {
     const { id } = req.params
