@@ -12,7 +12,7 @@ app.use(cors())
 app.use(express.json())
 
 app.get('/', (req, res) => {
-  res.send('Hello World!')
+  res.send('Abdus ImpeX API is running!')
 })
 
 const uri = process.env.MONGO_DB_URI
@@ -24,6 +24,31 @@ const client = new MongoClient(uri, {
     deprecationErrors: true,
   },
 })
+
+const database = client.db('abdus-impex-client_db')
+const productCollection = database.collection('products')
+const quotesCollection = database.collection('quotes')
+const galleryCollection = database.collection('gallery')
+
+let dbConnectPromise = null
+
+async function connectDb() {
+  if (!uri) {
+    throw new Error('MONGO_DB_URI environment variable is missing')
+  }
+  if (!dbConnectPromise) {
+    dbConnectPromise = client
+      .connect()
+      .then(() => {
+        console.log('Connected to MongoDB')
+      })
+      .catch((err) => {
+        dbConnectPromise = null
+        throw err
+      })
+  }
+  await dbConnectPromise
+}
 
 const mailTransporter = nodemailer.createTransport({
   service: 'gmail',
@@ -46,6 +71,9 @@ const CATEGORY_ALIASES = {
   ],
 }
 
+const escapeRegex = (val) =>
+  String(val || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+
 const normalizeFilterValue = (val) =>
   String(val || '')
     .toLowerCase()
@@ -56,33 +84,25 @@ const normalizeFilterValue = (val) =>
 const buildSlugRegex = (val) => {
   const clean = normalizeFilterValue(val)
   if (!clean) return null
-  const escaped = clean
-    .replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-    .replace(/\s+/g, '[-\\s]+')
+  const escaped = escapeRegex(clean).replace(/\s+/g, '[-\\s]+')
   return new RegExp(`^${escaped}$`, 'i')
 }
-
-// Single safe connection (no top-level await!)
-client
-  .connect()
-  .then(() => console.log('Connected to MongoDB'))
-  .catch((err) => console.error('MongoDB connection error:', err))
-
-const database = client.db('abdus-impex-client_db')
-const productCollection = database.collection('products')
-const quotesCollection = database.collection('quotes')
-const galleryCollection = database.collection('gallery')
 
 // ==================== PRODUCTS API ====================
 app.get('/api/products', async (req, res) => {
   try {
+    await connectDb()
+
     const query = {}
     const companyFilter = req.query.company || req.query.companyId
 
     if (companyFilter) query.companyId = companyFilter
 
     if (req.query.status) {
-      query.status = new RegExp(`^${String(req.query.status).trim()}$`, 'i')
+      query.status = new RegExp(
+        `^${escapeRegex(String(req.query.status).trim())}$`,
+        'i',
+      )
     }
 
     if (req.query.category && req.query.category !== 'all') {
@@ -93,7 +113,9 @@ app.get('/api/products', async (req, res) => {
 
       const candidates = CATEGORY_ALIASES[normalized] || [normalized]
       query.category = {
-        $in: candidates.map((item) => new RegExp(`^${item}$`, 'i')),
+        $in: candidates.map(
+          (item) => new RegExp(`^${escapeRegex(String(item).trim())}$`, 'i'),
+        ),
       }
     }
 
@@ -118,13 +140,18 @@ app.get('/api/products', async (req, res) => {
 
     res.status(200).json(products)
   } catch (error) {
-    console.error('Error fetching products from MongoDB:', error)
+    console.error('Error fetching products from MongoDB:', {
+      message: error?.message,
+      name: error?.name,
+    })
     res.status(500).json({ error: 'Failed to fetch products' })
   }
 })
 
 app.get('/api/products/:id', async (req, res) => {
   try {
+    await connectDb()
+
     const { id } = req.params
     if (!ObjectId.isValid(id)) {
       return res.status(400).json({ message: 'Invalid product ID' })
@@ -139,13 +166,15 @@ app.get('/api/products/:id', async (req, res) => {
 
     res.json(product)
   } catch (error) {
-    console.error('Error fetching product:', error)
+    console.error('Error fetching product:', error?.message)
     res.status(500).json({ message: 'Server error' })
   }
 })
 
 app.post('/api/products', async (req, res) => {
   try {
+    await connectDb()
+
     const pricePerUnit = Number(req.body.pricePerUnit)
     const minOrderQuantity = Number(req.body.minOrderQuantity)
 
@@ -172,13 +201,15 @@ app.post('/api/products', async (req, res) => {
     const result = await productCollection.insertOne(product)
     res.status(201).json(result)
   } catch (error) {
-    console.error('Error inserting product into MongoDB:', error)
+    console.error('Error inserting product into MongoDB:', error?.message)
     res.status(500).json({ error: 'Failed to add product' })
   }
 })
 
 app.put('/api/products/:id', async (req, res) => {
   try {
+    await connectDb()
+
     const { id } = req.params
     if (!ObjectId.isValid(id)) {
       return res.status(400).json({ error: 'Invalid product ID' })
@@ -228,13 +259,15 @@ app.put('/api/products/:id', async (req, res) => {
 
     res.status(200).json(result)
   } catch (error) {
-    console.error('Error updating product:', error)
+    console.error('Error updating product:', error?.message)
     res.status(500).json({ error: 'Failed to update product' })
   }
 })
 
 app.delete('/api/products/:id', async (req, res) => {
   try {
+    await connectDb()
+
     const { id } = req.params
     if (!ObjectId.isValid(id)) {
       return res.status(400).json({ error: 'Invalid product ID' })
@@ -250,7 +283,7 @@ app.delete('/api/products/:id', async (req, res) => {
 
     res.status(200).json({ message: 'Product deleted successfully' })
   } catch (error) {
-    console.error('Error deleting product:', error)
+    console.error('Error deleting product:', error?.message)
     res.status(500).json({ error: 'Failed to delete product' })
   }
 })
@@ -258,6 +291,8 @@ app.delete('/api/products/:id', async (req, res) => {
 // ==================== QUOTES (RFQ) API ====================
 app.post('/api/quotes', async (req, res) => {
   try {
+    await connectDb()
+
     const quoteDoc = {
       ...req.body,
       productId: req.body.productId || null,
@@ -292,7 +327,7 @@ app.post('/api/quotes', async (req, res) => {
             <p><strong>Notes:</strong> ${quoteDoc.notes || 'None'}</p>
           `,
         })
-        .catch((err) => console.error('Email alert failed:', err))
+        .catch((err) => console.error('Email alert failed:', err?.message))
     }
 
     res.status(201).json({
@@ -300,7 +335,7 @@ app.post('/api/quotes', async (req, res) => {
       ...quoteDoc,
     })
   } catch (error) {
-    console.error('Error creating quote request:', error)
+    console.error('Error creating quote request:', error?.message)
     res.status(500).json({
       error: 'Failed to submit quote request',
     })
@@ -309,6 +344,8 @@ app.post('/api/quotes', async (req, res) => {
 
 app.get('/api/quotes', async (req, res) => {
   try {
+    await connectDb()
+
     const quotes = await quotesCollection
       .find({})
       .sort({ createdAt: -1 })
@@ -316,13 +353,15 @@ app.get('/api/quotes', async (req, res) => {
 
     res.status(200).json(quotes)
   } catch (error) {
-    console.error('Error fetching quotes:', error)
+    console.error('Error fetching quotes:', error?.message)
     res.status(500).json({ error: 'Failed to fetch quotes' })
   }
 })
 
 app.patch('/api/quotes/:id', async (req, res) => {
   try {
+    await connectDb()
+
     const { id } = req.params
     if (!ObjectId.isValid(id)) {
       return res.status(400).json({ error: 'Invalid quote ID' })
@@ -341,7 +380,7 @@ app.patch('/api/quotes/:id', async (req, res) => {
 
     res.status(200).json(updated)
   } catch (error) {
-    console.error('Error updating quote:', error)
+    console.error('Error updating quote:', error?.message)
     res.status(500).json({ error: 'Failed to update quote' })
   }
 })
@@ -349,19 +388,23 @@ app.patch('/api/quotes/:id', async (req, res) => {
 // ==================== GALLERY API ====================
 app.get('/api/gallery', async (req, res) => {
   try {
+    await connectDb()
+
     const items = await galleryCollection
       .find({})
       .sort({ createdAt: -1 })
       .toArray()
     res.json(items)
   } catch (err) {
-    console.error('Error fetching gallery:', err)
+    console.error('Error fetching gallery:', err?.message)
     res.status(500).json({ error: 'Failed to load gallery' })
   }
 })
 
 app.post('/api/gallery', async (req, res) => {
   try {
+    await connectDb()
+
     const newItem = {
       ...req.body,
       createdAt: new Date(),
@@ -369,13 +412,15 @@ app.post('/api/gallery', async (req, res) => {
     const result = await galleryCollection.insertOne(newItem)
     res.status(201).json({ _id: result.insertedId, ...newItem })
   } catch (err) {
-    console.error('Error adding gallery item:', err)
+    console.error('Error adding gallery item:', err?.message)
     res.status(500).json({ error: 'Failed to add gallery item' })
   }
 })
 
 app.put('/api/gallery/:id', async (req, res) => {
   try {
+    await connectDb()
+
     const { id } = req.params
     if (!ObjectId.isValid(id)) {
       return res.status(400).json({ error: 'Invalid ID' })
@@ -396,13 +441,15 @@ app.put('/api/gallery/:id', async (req, res) => {
 
     res.status(200).json(updated)
   } catch (err) {
-    console.error('Error updating gallery item:', err)
+    console.error('Error updating gallery item:', err?.message)
     res.status(500).json({ error: 'Failed to update item' })
   }
 })
 
 app.delete('/api/gallery/:id', async (req, res) => {
   try {
+    await connectDb()
+
     const { id } = req.params
     if (!ObjectId.isValid(id)) {
       return res.status(400).json({ error: 'Invalid ID' })
@@ -410,13 +457,15 @@ app.delete('/api/gallery/:id', async (req, res) => {
     await galleryCollection.deleteOne({ _id: new ObjectId(id) })
     res.json({ message: 'Deleted' })
   } catch (err) {
-    console.error('Error deleting gallery item:', err)
+    console.error('Error deleting gallery item:', err?.message)
     res.status(500).json({ error: 'Failed to delete item' })
   }
 })
 
-app.listen(port, () => {
-  console.log(`Example app listening on port ${port}`)
-})
+if (require.main === module) {
+  app.listen(port, () => {
+    console.log(`Server listening on port ${port}`)
+  })
+}
 
 module.exports = app
